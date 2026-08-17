@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <title>BPMN Repository</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css">
+
+    <!-- BPMN Viewer JS/CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/bpmn-js/dist/assets/diagram-js.css" />
+    <link rel="stylesheet" href="https://unpkg.com/bpmn-js/dist/assets/bpmn-font/css/bpmn.css" />
+    <script src="https://unpkg.com/bpmn-js/dist/bpmn-viewer.development.js"></script>
+
+    <style>
+        /* 1. Globales Layout: Ganzer Bildschirm ohne Haupt-Scrollbar */
+        html, body {
+            height: 100vh;
+            margin: 0;
+            padding: 0;
+            overflow: hidden; /* Verhindert das Scrollen der gesamten Seite */
+            background-color: #f8f9fa;
+        }
+
+        /* App-Container als Flexbox über die verbleibende Höhe */
+        .main-wrapper {
+            height: calc(100vh - 56px); /* 100vh minus Navbar-Höhe */
+            padding: 1rem;
+        }
+
+        .full-height-row {
+            height: 100%;
+        }
+
+        /* Linke Spalte Flexbox-Layout */
+        .left-column {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+            gap: 1rem;
+        }
+
+        /* Kasten 1: Organisation (Höhe passt sich dem Inhalt an) */
+        .card-org {
+            flex-shrink: 0;
+            max-height: 45%;
+            overflow-y: auto;
+        }
+
+        /* Kasten 2: Gefundene Prozesse (Nimmt den restlichen Platz ein & scrollt intern) */
+        .card-processes {
+            flex-grow: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0; /* Wichtig für Flexbox Scroll-Verhalten */
+        }
+
+        .process-list-scroll {
+            flex-grow: 1;
+            overflow-y: auto; /* Nur hier wird gescrollt, wenn die Liste zu lang ist! */
+            padding-right: 5px;
+        }
+
+        /* Rechte Spalte: BPMN Viewer */
+        .right-column {
+            height: 100%;
+        }
+
+        .card-viewer {
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .viewer-container {
+            position: relative;
+            flex-grow: 1;
+            width: 100%;
+            border: 1px solid #dee2e6;
+            border-radius: 6px;
+            background-color: #fff;
+            overflow: hidden;
+            display: flex;
+        }
+
+        #canvas {
+            flex-grow: 1;
+            height: 100%;
+            cursor: grab;
+        }
+
+        #canvas:active {
+            cursor: grabbing;
+        }
+
+        /* Toolbar auf dem Viewer */
+        .viewer-toolbar {
+            position: absolute;
+            bottom: 15px;
+            right: 15px;
+            z-index: 10;
+            background: rgba(255, 255, 255, 0.9);
+            padding: 5px;
+            border-radius: 6px;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+        }
+
+        /* Eigenschaften-Panel Sidebar */
+        #properties-panel {
+            width: 280px;
+            border-left: 1px solid #dee2e6;
+            background-color: #f8f9fa;
+            padding: 15px;
+            overflow-y: auto;
+            display: none;
+        }
+
+        .tree-toggle { cursor: pointer; user-select: none; }
+        .tree-toggle:hover { color: #0d6efd; }
+
+        /* Klick-Zeiger nur bei verlinkten Unterprozessen anzeigen */
+        .has-called-element,
+        .has-called-element * {
+            cursor: pointer !important;
+        }
+    </style>
+</head>
+<body>
+
+<!-- NAVIGATION BAR -->
+<nav class="navbar navbar-dark bg-dark px-3" style="height: 56px;">
+    <span class="navbar-brand mb-0 h1">Prozess-Repository</span>
+    <a href="/login" class="btn btn-outline-light btn-sm">Admin Login</a>
+</nav>
+
+<!-- HAUPT-CONTAINER (GENAU 1 BILDSCHIRM HOCH) -->
+<div class="container-fluid main-wrapper">
+    <div class="row full-height-row g-3">
+
+        <!-- ========================================== -->
+        <!-- LINKS: ORGANISATION & PROCESS-LISTE        -->
+        <!-- ========================================== -->
+        <div class="col-md-4 col-lg-3 left-column">
+
+            <!-- 1. KASTEN: ORGANISATION -->
+            <div class="card p-3 card-org shadow-sm">
+                <h5 class="card-title">Organisation</h5>
+
+                <!-- Suchfeld -->
+                <form th:action="@{/public}" method="get" class="mb-2">
+                    <div class="input-group input-group-sm">
+                        <input type="text" name="search" class="form-control" placeholder="Prozess suchen..." th:value="${searchQuery}">
+                        <button class="btn btn-outline-secondary" type="submit"><i class="bi bi-search"></i></button>
+                    </div>
+                </form>
+
+                <!-- Baumstruktur -->
+                <div class="accordion accordion-flush" id="orgTree">
+                    <div th:each="dezernat : ${dezernatList}" class="mb-1">
+
+                        <!-- Ebene 1: Dezernat -->
+                        <div class="tree-toggle fw-bold text-dark py-1 small"
+                             data-bs-toggle="collapse"
+                             th:data-bs-target="'#public-dez-' + ${dezernat.id}">
+                            <i class="bi bi-chevron-right me-1"></i>
+                            <span th:text="${dezernat.name}">Dezernat</span>
+                        </div>
+
+                        <div th:id="'public-dez-' + ${dezernat.id}" class="collapse ms-3">
+                            <div th:each="amt : ${dezernat.aemter}" class="mt-1">
+
+                                <!-- Ebene 2: Amt -->
+                                <div class="tree-toggle fw-semibold text-secondary py-1 small"
+                                     data-bs-toggle="collapse"
+                                     th:data-bs-target="'#public-amt-' + ${amt.id}">
+                                    <i class="bi bi-chevron-right me-1"></i>
+                                    <span th:text="${amt.name}">Amt</span>
+                                </div>
+
+                                <div th:id="'public-amt-' + ${amt.id}" class="collapse ms-3">
+                                    <div th:each="abteilung : ${amt.abteilungen}" class="mt-1">
+
+                                        <!-- Ebene 3: Abteilung -->
+                                        <div class="d-flex align-items-center py-1 small">
+                                            <i th:if="${!#lists.isEmpty(abteilung.sachgebiete)}"
+                                               class="bi bi-chevron-right me-1 tree-toggle"
+                                               data-bs-toggle="collapse"
+                                               th:data-bs-target="'#public-abt-' + ${abteilung.id}"></i>
+                                            <i th:if="${#lists.isEmpty(abteilung.sachgebiete)}" class="bi bi-dash me-1 text-muted"></i>
+
+                                            <a th:href="@{/public(abteilungId=${abteilung.id})}"
+                                               th:text="${abteilung.name}"
+                                               th:classappend="${selectedAbteilungId == abteilung.id && selectedSachgebietId == null} ? 'fw-bold text-primary' : 'text-dark'"
+                                               class="text-decoration-none">
+                                            </a>
+                                        </div>
+
+                                        <!-- Ebene 4: Sachgebiet -->
+                                        <div th:id="'public-abt-' + ${abteilung.id}" class="collapse ms-3" th:if="${!#lists.isEmpty(abteilung.sachgebiete)}">
+                                            <div th:each="sachgebiet : ${abteilung.sachgebiete}" class="py-1">
+                                                <a th:href="@{/public(sachgebietId=${sachgebiet.id})}"
+                                                   th:text="'└ ' + ${sachgebiet.name}"
+                                                   th:classappend="${selectedSachgebietId == sachgebiet.id} ? 'fw-bold text-primary' : 'text-muted'"
+                                                   class="small text-decoration-none d-block">
+                                                </a>
+                                            </div>
+                                        </div>
+
+                                    </div>
+                                </div>
+
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. KASTEN: GEFUNDENE PROZESSE (INTERN SCROLLBAR) -->
+            <div class="card p-3 card-processes shadow-sm">
+                <h5 class="card-title">Gefundene Prozesse</h5>
+
+                <div class="process-list-scroll mt-2">
+                    <div class="list-group list-group-flush">
+                        <button type="button"
+                                th:each="doc : ${documents}"
+                                class="list-group-item list-group-item-action d-flex justify-content-between align-items-center py-2 px-1"
+                                th:onclick="loadBpmn([[${doc.id}]], [[${doc.filename}]])">
+                            <div class="text-truncate me-2">
+                                <div class="fw-bold small text-truncate" th:text="${doc.filename}">Prozessname.bpmn</div>
+                                <small class="text-muted d-block text-truncate" th:text="${doc.description}"></small>
+                            </div>
+                            <i class="bi bi-eye text-primary"></i>
+                        </button>
+
+                        <div th:if="${#lists.isEmpty(documents)}" class="text-muted text-center py-3">
+                            <small>Keine Prozesse für die Auswahl vorhanden.</small>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- ========================================== -->
+        <!-- RECHTS / MITTE: DER PROZESS-VIEWER         -->
+        <!-- ========================================== -->
+        <div class="col-md-8 col-lg-9 right-column">
+            <div class="card p-3 card-viewer shadow-sm">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                    <h5 id="processTitle" class="mb-0 text-muted">Kein Prozess ausgewählt</h5>
+                    <a id="downloadBtn" href="#" class="btn btn-outline-success btn-sm d-none" download>
+                        <i class="bi bi-download"></i> BPMN Herunterladen
+                    </a>
+                </div>
+
+                <!-- BREADCRUMB NAVIGATION -->
+                <nav aria-label="breadcrumb" class="mb-2">
+                    <ol class="breadcrumb mb-0 small" id="processBreadcrumb">
+                        <li class="breadcrumb-item active">Kein Prozess geladen</li>
+                    </ol>
+                </nav>
+
+                <!-- BPMN Viewer Hauptfenster -->
+                <div id="viewerContainer" class="viewer-container">
+
+                    <!-- SVG-Zeichenfläche -->
+                    <div id="canvas"></div>
+
+                    <!-- Eigenschaften-Panel (Sidepanel) -->
+                    <div id="properties-panel">
+                        <h6>Eigenschaften</h6>
+                        <hr class="my-2">
+                        <div id="prop-content">
+                            <small class="text-muted">Klicken Sie auf ein Element im Diagramm, um dessen Details zu sehen.</small>
+                        </div>
+                    </div>
+
+                    <!-- Interaktive Steuerungsleiste (Zoom / Vollbild) -->
+                    <div class="viewer-toolbar btn-group" role="group">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="zoomIn()" title="Heranzoomen">
+                            <i class="bi bi-zoom-in"></i>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="zoomOut()" title="Herauszoomen">
+                            <i class="bi bi-zoom-out"></i>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="zoomReset()" title="Zentrieren / Einpassen">
+                            <i class="bi bi-aspect-ratio"></i>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleFullscreen()" title="Vollbild">
+                            <i class="bi bi-arrows-fullscreen"></i>
+                        </button>
+                    </div>
+
+                </div>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+    // Initialisiere den BPMN Viewer
+    const viewer = new BpmnJS({ container: '#canvas' });
+
+    // Globaler Verlaufsspeicher für Breadcrumbs: [{ id: 123, name: 'Hauptprozess.bpmn' }]
+    let breadcrumbStack = [];
+
+    function loadBpmn(id, filename, isSubprocess = false) {
+        document.getElementById('processTitle').innerText = filename;
+        const downloadBtn = document.getElementById('downloadBtn');
+        downloadBtn.href = '/public/download/' + id;
+        downloadBtn.classList.remove('d-none');
+
+        // Breadcrumb-Stack verwalten
+        if (!isSubprocess) {
+            // Neuer Hauptprozess ausgewählt -> Stack zurücksetzen
+            breadcrumbStack = [{ id: id, name: filename }];
+        } else {
+            // Klick auf Subprozess -> An Stack anhängen
+            breadcrumbStack.push({ id: id, name: filename });
+        }
+        updateBreadcrumbUI();
+
+        // Lade XML-Daten per Fetch
+        fetch('/public/download/' + id)
+            .then(response => response.text())
+            .then(xml => {
+                viewer.importXML(xml).then(() => {
+                    const canvas = viewer.get('canvas');
+                    canvas.zoom('fit-viewport');
+
+                    // Eigenschaften-Panel anzeigen
+                    document.getElementById('properties-panel').style.display = 'block';
+                }).catch(err => console.error('Fehler beim Rendern des BPMN:', err));
+            });
+    }
+
+    // =========================================================
+    // BREADCRUMB UI RENDERN & EINE EBENE ZURÜCKSPRINGEN
+    // =========================================================
+    function updateBreadcrumbUI() {
+        const nav = document.getElementById('processBreadcrumb');
+        nav.innerHTML = '';
+
+        breadcrumbStack.forEach((item, index) => {
+            const isLast = index === breadcrumbStack.length - 1;
+            const li = document.createElement('li');
+            li.className = 'breadcrumb-item' + (isLast ? ' active' : '');
+
+            if (isLast) {
+                li.innerText = item.name;
+            } else {
+                const a = document.createElement('a');
+                a.href = '#';
+                a.className = 'text-decoration-none';
+                a.innerText = item.name;
+                // Beim Klick springen wir zu dieser Ebene im Stack zurück
+                a.onclick = (e) => {
+                    e.preventDefault();
+                    jumpToBreadcrumb(index);
+                };
+                li.appendChild(a);
+            }
+            nav.appendChild(li);
+        });
+    }
+
+    function jumpToBreadcrumb(index) {
+        // Kürze den Stack auf die ausgewählte Ebene
+        const target = breadcrumbStack[index];
+        breadcrumbStack = breadcrumbStack.slice(0, index + 1);
+
+        // Lade den Prozess ohne den Stack zurückzusetzen (isSubprocess = true)
+        loadBpmn(target.id, target.name, true);
+    }
+
+    // =========================================================
+    // MAUSRAD-ZOOMING (NUR WENN MAUS IM PROZESS-KASTEN IST)
+    // =========================================================
+    const canvasContainer = document.getElementById('canvas');
+    canvasContainer.addEventListener('wheel', function(event) {
+        event.preventDefault();
+        const canvas = viewer.get('canvas');
+        const currentZoom = canvas.zoom();
+        const zoomDelta = event.deltaY < 0 ? 1.15 : 0.85;
+
+        canvas.zoom(currentZoom * zoomDelta, {
+            x: event.offsetX,
+            y: event.offsetY
+        });
+    }, { passive: false });
+
+    // =========================================================
+    // HAND-BEWEGUNG (PANNING PER DRAG & DROP MIT DER MAUS)
+    // =========================================================
+    let isDragging = false;
+    let startX, startY;
+
+    canvasContainer.addEventListener('mousedown', function(event) {
+        if (event.button === 0) { // Linke Maustaste
+            isDragging = true;
+            startX = event.clientX;
+            startY = event.clientY;
+        }
+    });
+
+    window.addEventListener('mousemove', function(event) {
+        if (!isDragging) return;
+
+        const dx = event.clientX - startX;
+        const dy = event.clientY - startY;
+
+        startX = event.clientX;
+        startY = event.clientY;
+
+        const canvas = viewer.get('canvas');
+        canvas.scroll({
+            dx: dx,
+            dy: dy
+        });
+    });
+
+    window.addEventListener('mouseup', function() {
+        isDragging = false;
+    });
+
+    // ==========================================
+    // STEUERUNGS-FUNKTIONEN (Zoom & Vollbild)
+    // ==========================================
+    function zoomIn() {
+        viewer.get('canvas').zoom(viewer.get('canvas').zoom() * 1.2);
+    }
+
+    function zoomOut() {
+        viewer.get('canvas').zoom(viewer.get('canvas').zoom() * 0.8);
+    }
+
+    function zoomReset() {
+        viewer.get('canvas').zoom('fit-viewport');
+    }
+
+    function toggleFullscreen() {
+        const container = document.getElementById('viewerContainer');
+        if (!document.fullscreenElement) {
+            container.requestFullscreen().catch(err => {
+                alert(`Fehler beim Aktivieren des Vollbildmodus: ${err.message}`);
+            });
+        } else {
+            document.exitFullscreen();
+        }
+    }
+
+    // =========================================================
+    // CALL ACTIVITY HANDLER & EIGENSCHAFTEN-PANEL
+    // =========================================================
+    const eventBus = viewer.get('eventBus');
+
+    // Klick-Mauszeiger beim Hover über verlinkte Call Activities
+    eventBus.on('element.hover', function(e) {
+        if (e.element.type === 'bpmn:CallActivity') {
+            const canvas = viewer.get('canvas');
+
+            // Prüfen, ob tatsächlich ein Subprozess verlinkt ist
+            if (e.element.businessObject && e.element.businessObject.calledElement) {
+                canvas.addMarker(e.element.id, 'has-called-element');
+            }
+        }
+    });
+
+    // Klick-Listener für Elemente
+    eventBus.on('element.click', function(e) {
+        const element = e.element;
+        const propContent = document.getElementById('prop-content');
+
+        // 1. FALL: Klick auf Call Activity (Verlinkter Unterprozess)
+        if (element.type === 'bpmn:CallActivity') {
+            const calledElement = element.businessObject.calledElement;
+
+            if (calledElement) {
+                // Sende Anfrage an den neuen Spring Boot Endpunkt
+                fetch('/public/by-called-element/' + encodeURIComponent(calledElement))
+                    .then(response => {
+                        if (!response.ok) throw new Error('Verlinkter Prozess nicht gefunden.');
+                        return response.json();
+                    })
+                    .then(docId => {
+                        // Lade den aufgerufenen Prozess und hänge ihn an die Breadcrumb an (isSubprocess = true)
+                        const processName = element.businessObject.name || calledElement;
+                        loadBpmn(docId, processName, true);
+                    })
+                    .catch(err => {
+                        alert(`Der aufgerufene Prozess "${calledElement}" wurde in der Datenbank nicht gefunden.`);
+                    });
+            }
+        }
+
+        // 2. FALL: Eigenschaften-Panel befüllen
+        if (!element || element.type === 'bpmn:Process') {
+            propContent.innerHTML = '<small class="text-muted">Klicken Sie auf ein Element im Diagramm.</small>';
+            return;
+        }
+
+        const businessObject = element.businessObject;
+
+        let html = `<table class="table table-sm text-break small">`;
+        html += `<tr><th>Typ</th><td>${element.type.replace('bpmn:', '')}</td></tr>`;
+        html += `<tr><th>ID</th><td>${element.id}</td></tr>`;
+
+        if (businessObject.calledElement) {
+            html += `<tr class="table-primary"><th>Ziel-Prozess</th><td>${businessObject.calledElement}</td></tr>`;
+        }
+
+        if (businessObject.name) {
+            html += `<tr><th>Name</th><td>${businessObject.name}</td></tr>`;
+        }
+
+        if (businessObject.documentation && businessObject.documentation.length > 0) {
+            html += `<tr><th>Doku</th><td>${businessObject.documentation[0].text}</td></tr>`;
+        }
+
+        html += `</table>`;
+        propContent.innerHTML = html;
+    });
+
+    // Automatisches Aufklappen des aktiv gewählten Pfads
+    document.addEventListener("DOMContentLoaded", function() {
+        const activeLink = document.querySelector('.text-primary');
+        if (activeLink) {
+            let parent = activeLink.closest('.collapse');
+            while (parent) {
+                const bsCollapse = new bootstrap.Collapse(parent, { toggle: false });
+                bsCollapse.show();
+                parent = parent.parentElement ? parent.parentElement.closest('.collapse') : null;
+            }
+        }
+    });
+</script>
+</body>
+</html>
